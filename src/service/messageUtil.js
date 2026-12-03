@@ -315,6 +315,11 @@ exports.REQUEST = {
     MISSING_MESSAGE: 'Required field token is missing',
     INVALID_CODE: 'ERR_TOKEN_INVALID',
     INVALID_MESSAGE: 'Access denied'
+  },
+  CA_UPDATE: {
+    NOT_AUTHORIZED_CODE: 'ERR_CA_UPDATE_NOT_AUTHORIZED',
+    NOT_AUTHORIZED_MESSAGE: 'Only the creator, a collaborator, or an MDO Leader for CAs created by its MDO Admins, ' +
+      'can update'
   }
 }
 

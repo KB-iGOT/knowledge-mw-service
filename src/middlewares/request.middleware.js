@@ -14,6 +14,7 @@ var jwt = require('jsonwebtoken')
 var lodash = require('lodash')
 var configUtil = require('sb-config-util')
 var compression = require('compression')
+var caAccessUtil = require('../utils/caAccessUtil')
 
 var keyCloakConfig = {
   'authServerUrl': process.env.sunbird_keycloak_auth_server_url ? process.env.sunbird_keycloak_auth_server_url : 'https://staging.open-sunbird.org/auth',
@@ -275,6 +276,79 @@ function apiAccessForCreatorUser (req, response, next) {
 }
 
 /**
+ * [apiAccessForCAUpdate - CA update access: the creator or a collaborator, or else an MDO_LEADER
+ * of the content's createdFor org when the creator is an MDO_ADMIN of that same org]
+ * @param  {[type]}   req
+ * @param  {[type]}   response
+ * @param  {Function} next
+ */
+function apiAccessForCAUpdate (req, response, next) {
+  logger.debug({ msg: 'apiAccessForCAUpdate() called' }, req)
+  var userId = req.get('x-authenticated-userid')
+  var rspObj = req.rspObj
+  var contentId = req.params.contentId
+  var qs = {
+    fields: 'createdBy,collaborators,createdFor,courseCategory',
+    mode: 'edit'
+  }
+  var contentMessage = messageUtil.CONTENT
+
+  function deny (info) {
+    rspObj.errCode = reqMsg.CA_UPDATE.NOT_AUTHORIZED_CODE
+    rspObj.errMsg = reqMsg.CA_UPDATE.NOT_AUTHORIZED_MESSAGE
+    rspObj.responseCode = responseCode.UNAUTHORIZED_ACCESS
+    logger.error({ msg: 'CA update denied', additionalInfo: info }, req)
+    return response.status(401).send(respUtil.errorResponse(rspObj))
+  }
+
+  contentProvider.getContentUsingQuery(contentId, qs, req.headers, function (err, res) {
+    if (err || res.responseCode !== responseCode.SUCCESS) {
+      rspObj.errCode = res && res.params ? res.params.err : contentMessage.GET.FAILED_CODE
+      rspObj.errMsg = res && res.params ? res.params.errmsg : contentMessage.GET.FAILED_MESSAGE
+      rspObj.responseCode = res && res.responseCode ? res.responseCode : responseCode.SERVER_ERROR
+      logger.error({
+        msg: 'Getting error from content provider',
+        err: {
+          err,
+          errCode: rspObj.errCode,
+          errMsg: rspObj.errMsg,
+          responseCode: rspObj.responseCode
+        },
+        res
+      }, req)
+      var httpStatus = res && res.statusCode >= 100 && res.statusCode < 600 ? res.statusCode : 500
+      return response.status(httpStatus).send(respUtil.errorResponse(rspObj))
+    }
+
+    var content = res.result.content
+    var creatorId = lodash.last((content.createdBy || '').split(':'))
+
+    // the creator and collaborators keep the same access they have on the regular update API
+    if (creatorId === userId || lodash.includes(content.collaborators, userId)) {
+      return next()
+    }
+
+    // someone else's CA: only an MDO_LEADER may update it, and only within their own MDO
+    var userOrgId = req.get('x-authenticated-user-orgid')
+    var info = { contentId: contentId, userId: userId, userOrgId: userOrgId, createdBy: content.createdBy }
+    if (content.courseCategory !== 'Comprehensive Assessment' ||
+      !caAccessUtil.isMdoLeaderOfContentOrg(req, [content])) {
+      return deny(info)
+    }
+
+    caAccessUtil.areCreatorsMdoAdminsOfOrg([creatorId], userOrgId, req, function (err, allowed) {
+      if (err) {
+        rspObj.errCode = contentMessage.UPDATE.FAILED_CODE
+        rspObj.errMsg = contentMessage.UPDATE.FAILED_MESSAGE
+        rspObj.responseCode = responseCode.SERVER_ERROR
+        return response.status(500).send(respUtil.errorResponse(rspObj))
+      }
+      return allowed ? next() : deny(info)
+    })
+  })
+}
+
+/**
  * [apiAccessForReviewerUser - check api access for reviewer user]
  * @param  {[type]}   req
  * @param  {[type]}   response
@@ -290,7 +364,6 @@ function apiAccessForReviewerUser (req, response, next) {
     mode: 'edit'
   }
   var contentMessage = messageUtil.CONTENT
-  var reviewableStatus = ['Review', 'FlagReview']
 
   data.contentId = req.params.contentId
 
@@ -563,6 +636,7 @@ module.exports.createAndValidateRequestBody = createAndValidateRequestBody
 module.exports.apiAccessForReviewerUser = apiAccessForReviewerUser
 module.exports.apiAccessForOrgPublish = apiAccessForOrgPublish
 module.exports.apiAccessForCreatorUser = apiAccessForCreatorUser
+module.exports.apiAccessForCAUpdate = apiAccessForCAUpdate
 module.exports.hierarchyUpdateApiAccess = hierarchyUpdateApiAccess
 module.exports.checkChannelID = checkChannelID
 module.exports.validateUserToken = validateUserToken

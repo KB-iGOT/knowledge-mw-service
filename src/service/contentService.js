@@ -14,8 +14,6 @@ var logger = require('sb_logger_util_v2')
 var validatorUtil = require('sb_req_validator_util')
 var _ = require('underscore')
 var lodash = require('lodash')
-var request = require('request')
-var configUtil = require('sb-config-util')
 
 var contentModel = require('../models/contentModel').CONTENT
 var messageUtils = require('./messageUtil')
@@ -25,6 +23,7 @@ var orgHelper = require('../helpers/orgHelper')
 var licenseHelper = require('../helpers/licenseHelper')
 
 var CacheManager = require('sb_cache_manager')
+var caAccessUtil = require('../utils/caAccessUtil')
 var cacheManager = new CacheManager({})
 
 var contentMessage = messageUtils.CONTENT
@@ -1072,48 +1071,6 @@ function retireContentAPI (req, response) {
   ])
 }
 
-// true only if every creator is an MDO_ADMIN whose rootOrgId is the given org
-function areCreatorsMdoAdminsOfOrg (creatorIds, orgId, req, callback) {
-  var reqData = {
-    request: {
-      filters: { userId: creatorIds },
-      limit: creatorIds.length
-    }
-  }
-  // private endpoint: validateToken has already stripped x-authenticated-user-token,
-  // which the public /v1/user/search requires
-  var httpOptions = {
-    url: configUtil.getConfig('LEARNER_SERVICE_LOCAL_BASE_URL') + '/private/user/v1/search',
-    headers: { 'Content-Type': 'application/json' },
-    method: 'POST',
-    body: reqData,
-    json: true
-  }
-  request(httpOptions, function (err, httpResponse, res) {
-    if (err || !res || res.responseCode !== responseCode.SUCCESS) {
-      logger.error({
-        msg: 'User search failed while validating CA creators',
-        err: err || res,
-        additionalInfo: { creatorIds }
-      }, req)
-      return callback(new Error('USER_SEARCH_FAILED'))
-    }
-    var users = lodash.get(res, 'result.response.content', [])
-    var allowed = _.every(creatorIds, function (creatorId) {
-      var user = _.findWhere(users, { userId: creatorId }) || _.findWhere(users, { id: creatorId })
-      return !!user && user.rootOrgId === orgId && _.contains(getUserRoleNames(user), 'MDO_ADMIN')
-    })
-    callback(null, allowed)
-  })
-}
-
-// roles can come back as ['X'], [{ role: 'X' }] or nested under organisations[].roles
-function getUserRoleNames (user) {
-  var roles = _.map(user.roles || [], function (r) { return _.isString(r) ? r : r.role })
-  _.each(user.organisations || [], function (org) { roles = roles.concat(org.roles || []) })
-  return roles
-}
-
 function denyCARetire (req, response, rspObj, info) {
   rspObj.errCode = reqMsgRetire.RETIRE_OBJECT_TYPE.RETIRE_CA_NOT_AUTHORIZED_CODE
   rspObj.errMsg = reqMsgRetire.RETIRE_OBJECT_TYPE.RETIRE_CA_NOT_AUTHORIZED_MESSAGE
@@ -1207,17 +1164,13 @@ function retireCAContentAPI (req, response) {
       }
 
       // someone else's CA: only an MDO_LEADER may retire it, and only within their own MDO
-      var userRoles = (req.get('x-authenticated-user-roles') || '').split(',')
       var userOrgId = req.get('x-authenticated-user-orgid')
-      var isSameOrg = _.every(othersContent, function (content) {
-        return lodash.includes(content.createdFor, userOrgId)
-      })
-      if (!_.contains(userRoles, 'MDO_LEADER') || !userOrgId || !isSameOrg) {
+      if (!caAccessUtil.isMdoLeaderOfContentOrg(req, othersContent)) {
         return denyCARetire(req, response, rspObj, { userId: userId, userOrgId: userOrgId })
       }
 
       var creatorIds = _.uniq(_.pluck(othersContent, 'createdBy'))
-      areCreatorsMdoAdminsOfOrg(creatorIds, userOrgId, req, function (err, allowed) {
+      caAccessUtil.areCreatorsMdoAdminsOfOrg(creatorIds, userOrgId, req, function (err, allowed) {
         if (err) {
           rspObj.errCode = contentMessage.RETIRE.FAILED_CODE
           rspObj.errMsg = contentMessage.RETIRE.FAILED_MESSAGE

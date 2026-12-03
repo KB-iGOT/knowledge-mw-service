@@ -245,7 +245,7 @@ module.exports = function (app) {
       requestMiddleware.gzipCompression(),
       requestMiddleware.createAndValidateRequestBody,
       requestMiddleware.validateToken,
-      requestMiddleware.apiAccessForCreatorUser,
+      requestMiddleware.apiAccessForCAUpdate,
       contentService.updateContentAPI
     )
 
